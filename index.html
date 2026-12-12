@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Seu pote de doce de leite</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bungee&family=Barlow:ital,wght@0,500;0,600;1,500&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;user-select:none}
+html,body{height:100%;overflow:hidden}
+body{background:radial-gradient(120% 80% at 50% 35%,#3a4250 0%,#1d2229 55%,#0d1014 100%);color:#f2f2f2;font:16px/1.4 Barlow,'Segoe UI',sans-serif;touch-action:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+header{position:fixed;top:0;left:0;right:0;text-align:center;padding:22px 16px 0;pointer-events:none;z-index:2}
+h1{font:400 clamp(28px,7.5vw,44px)/1.05 Bungee,Impact,sans-serif;color:#ff8a1f;text-shadow:0 3px 0 #000}
+#hint{margin-top:8px;font-size:15px;opacity:.75}
+footer{position:fixed;bottom:0;left:0;right:0;text-align:center;padding:0 16px 22px;pointer-events:none;z-index:2;font-size:16px;line-height:1.5;font-style:italic;opacity:0;transition:opacity 1.5s}
+footer.show{opacity:.85}
+#load{position:fixed;inset:0;display:grid;place-items:center;font-size:18px;z-index:3}
+</style>
+</head>
+<body>
+<div id="load">Enchendo o pote…</div>
+<header>
+  <h1>Agora você entendeu a colher</h1>
+  <div id="hint">arraste para girar · toque para balançar</div>
+</header>
+<footer id="haiku">Uma colher só —<br>o pote inteiro é seu.<br>Quem será que eu sou?</footer>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+{
+const load = document.getElementById('load');
+if (!window.THREE) { load.textContent = 'Não consegui abrir o pote. Tente recarregar.'; }
+else {
+load.remove();
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputEncoding = THREE.sRGBEncoding;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
+scene.add(new THREE.HemisphereLight(0xdde6f0, 0x2a2f38, 0.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.0); sun.position.set(3, 6, 4); scene.add(sun);
+const rim = new THREE.PointLight(0xff9a3c, 0.8); rim.position.set(-4, 3, -3); scene.add(rim);
+
+const jar = new THREE.Group(); scene.add(jar);
+const R = 1.07, FULL = 2.05, SEG = 64, RINGS = 18;
+
+// Vidro
+const prof = [[0,0],[0.95,0],[1.07,0.06],[1.1,0.2],[1.1,2.25],[1.02,2.42],[0.92,2.5],[0.92,2.68],[0.96,2.7]].map(p => new THREE.Vector2(p[0], p[1]));
+const glass = new THREE.Mesh(new THREE.LatheGeometry(prof, 64), new THREE.MeshPhongMaterial({ color: 0xffffff, transparent: true, opacity: 0.1, shininess: 120, specular: 0xffffff, side: THREE.DoubleSide, depthWrite: false }));
+glass.renderOrder = 2; jar.add(glass);
+const shineMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.3, depthWrite: false });
+[[1.7, -0.9, 0.12, 1.2], [1.2, -0.65, 0.05, 1.1]].forEach(([h, a, w, y]) => {
+  const s = new THREE.Mesh(new THREE.CylinderGeometry(1.115, 1.115, h, 24, 1, true, a, w), shineMat);
+  s.position.y = y; s.renderOrder = 3; scene.add(s);
+});
+
+// Doce de leite
+const doceMat = new THREE.MeshStandardMaterial({ color: 0x5a2808, roughness: 0.25 });
+const body = new THREE.Mesh(new THREE.CylinderGeometry(R, R, 1, SEG, 1, true), doceMat); jar.add(body);
+const bottom = new THREE.Mesh(new THREE.CircleGeometry(R, SEG), doceMat);
+bottom.rotation.x = -Math.PI / 2; bottom.position.y = 0.02; jar.add(bottom);
+
+const surfGeo = new THREE.BufferGeometry();
+const sPos = new Float32Array((RINGS * SEG + 1) * 3), sIdx = [];
+for (let r = 0; r < RINGS; r++) for (let s = 0; s < SEG; s++) {
+  const a = 1 + r * SEG + s, b = 1 + r * SEG + (s + 1) % SEG;
+  if (r === 0) sIdx.push(0, b, a);
+  else { const c = 1 + (r - 1) * SEG + s, d = 1 + (r - 1) * SEG + (s + 1) % SEG; sIdx.push(c, d, a, d, b, a); }
+}
+surfGeo.setIndex(sIdx); surfGeo.setAttribute('position', new THREE.BufferAttribute(sPos, 3));
+const surf = new THREE.Mesh(surfGeo, new THREE.MeshStandardMaterial({ color: 0x7a3c16, roughness: 0.14 }));
+jar.add(surf);
+
+let level = 0;
+const slosh = { ax: 0, az: 0, vx: 0, vz: 0 }, ripples = [];
+function heightAt(x, z, t) {
+  let h = slosh.ax * x + slosh.az * z;
+  for (const rp of ripples) {
+    const d = Math.hypot(x - rp.x, z - rp.z), age = t - rp.t;
+    if (age > 0) h += rp.a * Math.exp(-age * 1.6) * Math.sin(d * 9 - age * 9) * Math.exp(-Math.max(0, d - age * 1.2) * 3) / (1 + d * 2);
+  }
+  return h;
+}
+function updateDoce(t) {
+  const L = Math.max(0.04, level);
+  body.scale.y = L; body.position.y = L / 2;
+  sPos[0] = 0; sPos[1] = L + heightAt(0, 0, t); sPos[2] = 0;
+  for (let r = 0; r < RINGS; r++) {
+    const rr = R * (r + 1) / RINGS;
+    for (let s = 0; s < SEG; s++) {
+      const a = s / SEG * Math.PI * 2, x = Math.cos(a) * rr, z = -Math.sin(a) * rr, i = (1 + r * SEG + s) * 3;
+      sPos[i] = x; sPos[i + 1] = L + heightAt(x, z, t); sPos[i + 2] = z;
+    }
+  }
+  surfGeo.attributes.position.needsUpdate = true; surfGeo.computeVertexNormals();
+  const bp = body.geometry.attributes.position;
+  for (let i = 0; i < bp.count; i++) if (bp.getY(i) > 0) bp.setY(i, 0.5 + heightAt(bp.getX(i), bp.getZ(i), t) / L);
+  bp.needsUpdate = true;
+}
+
+// Fio de doce caindo enquanto enche
+const pour = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.13, 1, 16), doceMat); jar.add(pour);
+
+// Etiqueta kraft
+const lc = document.createElement('canvas'); lc.width = 512; lc.height = 170;
+const g = lc.getContext('2d');
+function drawLabel() {
+  g.fillStyle = '#c9a777'; g.fillRect(0, 0, 512, 170);
+  g.strokeStyle = '#2b2b2b'; g.lineWidth = 6; g.setLineDash([16, 10]); g.strokeRect(10, 10, 492, 150);
+  g.fillStyle = '#1b1b1b'; g.textAlign = 'center';
+  g.font = '50px Bungee, Impact, sans-serif'; g.fillText('DOCE DE LEITE', 256, 82);
+  g.font = '600 26px Barlow, sans-serif'; g.fillText('CASEIRO · USO EXCLUSIVO DA COLHER', 256, 128);
+}
+drawLabel();
+const labelTex = new THREE.CanvasTexture(lc); labelTex.encoding = THREE.sRGBEncoding;
+if (document.fonts) document.fonts.ready.then(() => { drawLabel(); labelTex.needsUpdate = true; });
+const label = new THREE.Mesh(new THREE.CylinderGeometry(1.112, 1.112, 0.55, 48, 1, true, -0.9, 1.8), new THREE.MeshStandardMaterial({ map: labelTex, roughness: 0.8 }));
+label.position.y = 0.6; label.renderOrder = 4; jar.add(label);
+
+// Tampa
+const lid = new THREE.Group();
+const lidMat = new THREE.MeshStandardMaterial({ color: 0x2e3238, roughness: 0.35, metalness: 0.5 });
+lid.add(new THREE.Mesh(new THREE.CylinderGeometry(1.02, 1.02, 0.24, 48), lidMat));
+const lt = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.02, 0.06, 48), lidMat); lt.position.y = 0.15; lid.add(lt);
+const knob = new THREE.Mesh(new THREE.SphereGeometry(0.16, 24, 16), new THREE.MeshStandardMaterial({ color: 0xff7a00, roughness: 0.35 })); knob.position.y = 0.26; lid.add(knob);
+const LID_Y = 2.72; lid.position.set(0, 7, 0); jar.add(lid);
+
+// Sombra
+const sc = document.createElement('canvas'); sc.width = sc.height = 128;
+const sg = sc.getContext('2d'), grd = sg.createRadialGradient(64, 64, 0, 64, 64, 64);
+grd.addColorStop(0, 'rgba(0,0,0,.6)'); grd.addColorStop(1, 'rgba(0,0,0,0)'); sg.fillStyle = grd; sg.fillRect(0, 0, 128, 128);
+const shadow = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 3.6), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(sc), transparent: true, depthWrite: false }));
+shadow.rotation.x = -Math.PI / 2; shadow.position.y = -0.01; scene.add(shadow);
+
+// Interação
+let state = 'filling', lidT = 0, rotY = 0.4, velY = 0, tilt = 0.38, shakeT = 0;
+let dragging = false, lastX = 0, lastY = 0, moved = 0, lastMove = performance.now();
+const el = renderer.domElement;
+el.addEventListener('pointerdown', e => { dragging = true; lastX = e.clientX; lastY = e.clientY; moved = 0; el.setPointerCapture(e.pointerId); });
+el.addEventListener('pointermove', e => {
+  if (!dragging) return;
+  const dx = e.clientX - lastX, dy = e.clientY - lastY;
+  moved += Math.abs(dx) + Math.abs(dy);
+  velY = dx * 0.008; rotY += velY;
+  tilt = Math.max(0.08, Math.min(0.85, tilt + dy * 0.004));
+  slosh.vz += dx * 0.0012; slosh.vx -= dy * 0.0006;
+  lastX = e.clientX; lastY = e.clientY; lastMove = performance.now();
+});
+el.addEventListener('pointerup', () => {
+  dragging = false;
+  if (moved < 8) {
+    shakeT = 0.6; lastMove = performance.now();
+    slosh.vx += (Math.random() - .5) * 0.25; slosh.vz += (Math.random() - .5) * 0.25;
+    ripples.push({ x: (Math.random() - .5) * .6, z: (Math.random() - .5) * .6, t: performance.now() / 1000, a: 0.05 });
+    if (navigator.vibrate) try { navigator.vibrate(30); } catch (err) {}
+  }
+});
+
+function resize() { renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }
+addEventListener('resize', resize); resize();
+
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.033, (now - last) / 1000); last = now;
+  const t = now / 1000;
+
+  if (state === 'filling') {
+    level = Math.min(FULL, level + dt * 0.6);
+    const topY = 4.2; pour.visible = true;
+    pour.scale.y = topY - level; pour.position.y = level + (topY - level) / 2;
+    if (Math.random() < 0.3) ripples.push({ x: 0, z: 0, t, a: 0.015 });
+    if (level >= FULL) { pour.visible = false; state = 'lid'; lidT = 0; }
+  }
+  if (state === 'lid') {
+    lidT += dt; const k = Math.min(1, lidT / 0.8), e = 1 - Math.pow(1 - k, 3);
+    lid.position.y = 7 + (LID_Y - 7) * e; lid.rotation.y = (1 - e) * 4;
+    if (k >= 1) { state = 'done'; document.getElementById('haiku').classList.add('show'); }
+  }
+
+  slosh.vx += -slosh.ax * 40 * dt; slosh.vz += -slosh.az * 40 * dt;
+  slosh.vx *= 0.97; slosh.vz *= 0.97;
+  slosh.ax = Math.max(-0.12, Math.min(0.12, slosh.ax + slosh.vx * dt * 10));
+  slosh.az = Math.max(-0.12, Math.min(0.12, slosh.az + slosh.vz * dt * 10));
+  for (let i = ripples.length - 1; i >= 0; i--) if (t - ripples[i].t > 3) ripples.splice(i, 1);
+  updateDoce(t);
+
+  if (!dragging) { velY *= 0.94; rotY += velY; if (!reduce && now - lastMove > 2500) rotY += dt * 0.25; }
+  jar.rotation.y = rotY;
+  if (shakeT > 0) { shakeT -= dt; const k = shakeT / 0.6; jar.position.x = Math.sin(now * 0.06) * 0.08 * k; jar.rotation.z = Math.sin(now * 0.05) * 0.05 * k; }
+  else { jar.position.x = 0; jar.rotation.z = 0; }
+
+  const fit = camera.aspect < 0.8 ? 7.2 / Math.pow(camera.aspect / 0.8, 0.85) : 7.2;
+  camera.position.set(0, 1.35 + Math.sin(tilt) * fit, Math.cos(tilt) * fit);
+  camera.lookAt(0, 1.3, 0);
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+}
+}
+</script>
+</body>
+</html>
